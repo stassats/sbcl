@@ -261,8 +261,6 @@
  ("src/code/pathname" :not-host)
  ("src/code/target-sxhash" :not-host) ; needs most-fooative-foo-float constants
 
- ("src/code/debug-info" :c-headers)
-
  ("src/code/source-location" :c-headers)
 
  ("src/compiler/proclaim" :c-headers)
@@ -272,6 +270,8 @@
  ("src/code/type" :c-headers)
  ("src/compiler/generic/vm-type" :c-headers)
  ("src/code/pred" :not-host)
+
+ ("src/code/debug-info" :c-headers)
 
  ("src/compiler/generic/primtype" :c-headers)
 

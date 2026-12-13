@@ -47,6 +47,58 @@
       "CODE" "PARENT" "SEQ" "FORMAT-ARG3" "STR" "RES" "NEW"))
 
 (declaim (type (simple-vector 63) *common-var-names*))
+(defconstant +ar-total+ 4096)
+
+(defconstant-eqx +ar-alphabet+
+    "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&"
+  #'equal)
+
+;; Replace the weights vector below with the output of BUILD-AR-WEIGHTS when ready.
+(defconstant-eqx +ar-weights+
+    (let* ((m (length "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&"))
+             (k (+ m 2))
+             (w (make-array k :initial-element (truncate 4096 k))))
+        (incf (aref w 0) (- 4096 (reduce #'+ w)))
+        w)
+  #'equalp)
+
+(defconstant-eqx +ar-byte->sym+
+    (let* ((alpha "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&")
+           (m (length alpha))
+           (tbl (make-array 256 :element-type '(unsigned-byte 8)
+                                :initial-element (1+ m))))
+      (dotimes (j m tbl)
+        (setf (aref tbl (char-code (char alpha j))) (1+ j))))
+  #'equalp)
+
+(defconstant-eqx +ar-cum-freqs+
+    (let* ((alpha "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&")
+           (m (length alpha))
+           (k (+ m 2))
+           (w (make-array k :initial-element (truncate 4096 k)))
+           (cum (make-array (1+ k) :element-type '(unsigned-byte 16)
+                                   :initial-element 0)))
+      (incf (aref w 0) (- 4096 (reduce #'+ w)))
+      (dotimes (s k cum)
+        (setf (aref cum (1+ s)) (+ (aref cum s) (aref w s)))))
+  #'equalp)
+
+(defconstant-eqx +ar-cum->sym+
+    (let* ((alpha "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&")
+           (m (length alpha))
+           (k (+ m 2))
+           (w (make-array k :initial-element (truncate 4096 k)))
+           (cum (make-array (1+ k) :element-type '(unsigned-byte 16)
+                                   :initial-element 0))
+           (tbl (make-array 4096 :element-type '(unsigned-byte 8)
+                            )))
+      (incf (aref w 0) (- 4096 (reduce #'+ w)))
+      (dotimes (s k)
+        (setf (aref cum (1+ s)) (+ (aref cum s) (aref w s))))
+      (dotimes (s k tbl)
+        (loop for c from (aref cum s) below (aref cum (1+ s))
+              do (setf (aref tbl c) s))))
+  #'equalp)
 
 ;;;; compiled debug blocks
 ;;;;

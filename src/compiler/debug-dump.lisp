@@ -600,6 +600,98 @@
               (fboundp sym)
               (eq pkg #.(find-package "SB-PCL")))))))
 
+(defvar *ar-enc*)
+
+(defstruct ar-enc
+  (used-p nil :type boolean)
+  (low 0 :type (unsigned-byte 32))
+  (high #xffffffff :type (unsigned-byte 32))
+  (pending 0 :type fixnum)
+  (byte 0 :type (unsigned-byte 8))
+  (nbits 0 :type (integer 0 7))
+  (buf (make-array 64 :element-type '(unsigned-byte 8)
+                      :fill-pointer 0 :adjustable t)))
+
+(defun ar-write-bit (enc bit)
+  (let ((b (logior (ash (ar-enc-byte enc) 1) bit))
+        (n (1+ (ar-enc-nbits enc))))
+    (cond ((= n 8)
+           (vector-push-extend b (ar-enc-buf enc))
+           (setf (ar-enc-byte enc) 0
+                 (ar-enc-nbits enc) 0))
+          (t
+           (setf (ar-enc-byte enc) b
+                 (ar-enc-nbits enc) n)))))
+
+(defun ar-emit-plus-pending (enc bit)
+  (ar-write-bit enc bit)
+  (let ((opp (logxor bit 1)))
+    (dotimes (i (ar-enc-pending enc))
+      (ar-write-bit enc opp))
+    (setf (ar-enc-pending enc) 0)))
+
+(defun ar-encode-range (enc cum-lo cum-hi total)
+  (declare (type ar-enc enc)
+           (type (unsigned-byte 16) cum-lo cum-hi total))
+  (let* ((low (ar-enc-low enc))
+         (high (ar-enc-high enc))
+         (range (1+ (- high low))))
+    (setf high (+ low (truncate (* range cum-hi) total) -1)
+          low  (+ low (truncate (* range cum-lo) total)))
+    (loop
+      (cond ((< high #x80000000)
+             (ar-emit-plus-pending enc 0))
+            ((>= low #x80000000)
+             (ar-emit-plus-pending enc 1)
+             (decf low #x80000000)
+             (decf high #x80000000))
+            ((and (>= low #x40000000) (< high #xc0000000))
+             (incf (ar-enc-pending enc))
+             (decf low #x40000000)
+             (decf high #x40000000))
+            (t (return)))
+      (setf low  (ash low 1)
+            high (logior (ash high 1) 1)))
+    (setf (ar-enc-low enc) low
+          (ar-enc-high enc) high)))
+
+(defun ar-encode-octet (enc oct)
+  (print (list enc octet))
+  (let ((sym (aref +ar-byte->sym+ oct))
+        (esc (1+ (length +ar-alphabet+))))
+    (ar-encode-range enc (aref +ar-cum-freqs+ sym)
+                     (aref +ar-cum-freqs+ (1+ sym)) +ar-total+)
+    (when (= sym esc)
+      (loop for bit from 7 downto 0
+            for b = (ldb (byte 1 bit) oct)
+            do (ar-encode-range enc b (1+ b) 2)))))
+
+(defun ar-encode-string (enc str)
+  (declare (type ar-enc enc) (type string str))
+  (setf (ar-enc-used-p enc) t)
+  #+sb-xc-host
+  (dotimes (k (length str))
+    (let ((code (char-code (char str k))))
+      (aver (< code 128))
+      (ar-encode-octet enc code)))
+  #-sb-xc-host
+  (if t;(typep str 'base-string)
+      (dotimes (k (length str))
+        (ar-encode-octet enc (char-code (char str k))))
+      (dovector (oct (sb-ext:string-to-octets str :external-format :utf-8))
+        (ar-encode-octet enc oct)))
+  ;; EOS = 0
+  (ar-encode-range enc (aref +ar-cum-freqs+ 0) (aref +ar-cum-freqs+ 1) +ar-total+))
+
+(defun ar-finish (enc)
+  (incf (ar-enc-pending enc))
+  (ar-emit-plus-pending enc (if (< (ar-enc-low enc) #x40000000) 0 1))
+  (let ((rem (ar-enc-nbits enc)))
+    (when (plusp rem)
+      (vector-push-extend (ash (ar-enc-byte enc) (- 8 rem))
+                          (ar-enc-buf enc))))
+  (ar-enc-buf enc))
+
 ;;; Dump info to represent VAR's location being TN. ID is an integer
 ;;; that makes VAR's name unique in the function. BUFFER is the vector
 ;;; we stick the result in. If MINIMAL, we suppress name dumping, and
@@ -623,24 +715,13 @@
                         (not (lambda-var-explicit-value-cell var))
                         (neq (lambda-environment fun)
                              (lambda-environment (lambda-var-home var)))))
-         (inline-cost (cond ((or minimal same-name-p) 0)
-                            ((not package-p)
-                             (1+ (length (symbol-name name))))
-                            ((or (eq package *cl-package*)
-                                 (system-package-p package))
-                             (+ 2 (length (symbol-name name))))
-                            (t
-                             (+ 2 (length (symbol-name name))
-                                (length (sb-xc:package-name package))))))
          (name-id (and (not minimal)
                        (not same-name-p)
                        ;; Put symbols as is into contexts if they
                        ;; are plausibly going to be remain in the
                        ;; image
                        (or (position name *contexts* :test #'eq)
-                           (and (>= inline-cost
-                                    (if (= (length *contexts*) 1) 33 9))
-                                (retained-symbol-p name)
+                           (and (retained-symbol-p name)
                                 (vector-push-extend name *contexts*)))))
          (common-name (unless (or minimal same-name-p name-id)
                         (position (symbol-name name) *common-var-names* :test #'equal))))
@@ -691,19 +772,15 @@
              (write-var-integer name-id buffer))
             (t
              (if common-name
-                 (vector-push-extend common-name buffer)
-                 (write-var-string (symbol-name name) buffer))
+                 (write-var-integer common-name buffer)
+                 (ar-encode-string *ar-enc* (symbol-name name)))
              (when package-p
                (if (integerp package-p)
                    (vector-push-extend package-p buffer)
-                   (write-var-string (sb-xc:package-name package) buffer))
+                   (ar-encode-string *ar-enc* (sb-xc:package-name package)))
                (setf *previous-package* package)))))
 
     (cond (indirect
-           ;; Indirect variables live in the parent frame, and are
-           ;; accessed through a saved frame pointer.
-           ;; The first one/two sc-offsets are for the frame pointer,
-           ;; the third is for the stack offset.
            (write-var-integer (tn-sc+offset tn) buffer)
            (when save-tn
              (write-var-integer (tn-sc+offset save-tn) buffer))
@@ -812,6 +889,7 @@
              (i 0)
              ;; XEPs don't have any useful variables
              (minimal (functional-kind-eq fun external))
+             (*ar-enc* (unless minimal (make-ar-enc)))
              *previous-package*)
         (declare (type index i))
         ;; Put more-vars at the start, that way they won't get a name
@@ -834,7 +912,27 @@
               (setf prev-name name))
             (setf (gethash var var-locs) i)
             (incf i)))
-        (copy-seq *byte-buffer*)))))
+        (cond (minimal
+               (copy-seq *byte-buffer*))
+              ((or (null *ar-enc*) (not (ar-enc-used-p *ar-enc*)))
+               (let ((res (make-array (1+ (length *byte-buffer*))
+                                      :element-type '(unsigned-byte 8))))
+                 (setf (aref res 0) 0)
+                 (replace res *byte-buffer* :start1 1)
+                 res))
+              (t
+               (let ((str-bytes (ar-finish *ar-enc*))
+                     (rec-bytes (copy-seq *byte-buffer*)))
+                 (setf (fill-pointer *byte-buffer*) 0)
+                 (write-var-integer (length str-bytes) *byte-buffer*)
+                 (let* ((hdr-len (length *byte-buffer*))
+                        (str-len (length str-bytes))
+                        (res (make-array (+ hdr-len str-len (length rec-bytes))
+                                         :element-type '(unsigned-byte 8))))
+                   (replace res *byte-buffer*)
+                   (replace res str-bytes :start1 hdr-len)
+                   (replace res rec-bytes :start1 (+ hdr-len str-len))
+                   res))))))))
 
 ;;; Return a vector suitable for use as the DEBUG-FUN-VARS of
 ;;; FUN, representing the arguments to FUN in minimal variable format.
