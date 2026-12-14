@@ -1716,6 +1716,12 @@
     (bogus-debug-fun
      (debug-signal 'no-debug-blocks :debug-fun debug-fun))))
 
+(defmacro read-huff-string (bytes index)
+  `(multiple-value-bind (str next-i)
+       (%read-huff-string ,bytes ,index)
+     (setf ,index next-i)
+     str))
+
 ;;; This does some of the work of PARSE-DEBUG-BLOCKS.
 (defun parse-compiled-debug-blocks (debug-fun)
   (let* ((var-count (length (debug-fun-debug-vars debug-fun)))
@@ -1790,7 +1796,7 @@
                              (make-array (* live-set-len 8) :element-type 'bit))))
                     (step-info
                       (if stepping-p
-                          (sb-c:read-var-string blocks i)
+                          (read-huff-string blocks i)
                           ""))
                     (context
                       (and (logtest sb-c::compiled-code-location-context flags)
@@ -1893,12 +1899,6 @@
                 (vector-push-extend
                  (char-code (char sb-c::*huff-alphabet* (1- sym)))
                  out))))))))
-
-(defmacro read-huff-string (bytes index)
-  `(multiple-value-bind (str next-i)
-       (%read-huff-string ,bytes ,index)
-     (setf ,index next-i)
-     str))
 
 ;;; Parse the packed representation of DEBUG-VARs from
 ;;; DEBUG-FUN's SB-C::COMPILED-DEBUG-FUN, returning a vector
@@ -2092,16 +2092,16 @@
                   (#.sb-c::packed-debug-fun-arg-more
                    (vector-push-extend 'sb-c::%more buffer))
                   (#.sb-c::packed-debug-fun-key-arg-keyword
-                   (vector-push-extend (intern (sb-c::read-var-string map i)
+                   (vector-push-extend (intern (read-huff-string map i)
                                                *keyword-package*)
                                        buffer))
                   (#.sb-c::packed-debug-fun-key-arg-packaged
                    (without-package-locks
-                     (vector-push-extend (intern (sb-c::read-var-string map i)
-                                                 (sb-c::read-var-string map i))
+                     (vector-push-extend (intern (read-huff-string map i)
+                                                 (read-huff-string map i))
                                          buffer)))
                   (#.sb-c::packed-debug-fun-key-arg-uninterned
-                   (vector-push-extend (make-symbol (sb-c::read-var-string map i))
+                   (vector-push-extend (make-symbol (read-huff-string map i))
                                        buffer))
                   (otherwise
                    (vector-push-extend (- arg sb-c::packed-debug-fun-arg-index-offset)

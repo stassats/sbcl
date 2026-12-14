@@ -310,7 +310,7 @@
            (setf *previous-live* live)
            (write-packed-bit-vector live byte-buffer)))
     (when stepping
-      (write-var-string stepping byte-buffer))
+      (write-huff-string stepping byte-buffer))
     (when context
       (let ((context (encode-restart-location loc context)))
         (write-var-integer (or (position context *contexts* :test #'equal)
@@ -1139,20 +1139,20 @@
                        ((keywordp argument)
                         (write-var-integer packed-debug-fun-key-arg-keyword
                                            *byte-buffer*)
-                        (write-var-string (symbol-name argument)
+                        (write-huff-string (symbol-name argument)
                                           *byte-buffer*))
                        ((sb-xc:symbol-package argument)
                         (write-var-integer packed-debug-fun-key-arg-packaged
                                            *byte-buffer*)
-                        (write-var-string (symbol-name argument)
+                        (write-huff-string (symbol-name argument)
                                           *byte-buffer*)
-                        (write-var-string (sb-xc:package-name
+                        (write-huff-string (sb-xc:package-name
                                            (sb-xc:symbol-package argument))
                                           *byte-buffer*))
                        (t
                         (write-var-integer packed-debug-fun-key-arg-uninterned
                                            *byte-buffer*)
-                        (write-var-string (symbol-name argument)
+                        (write-huff-string (symbol-name argument)
                                           *byte-buffer*))))))))))
 
     (let ((returns (compiled-debug-fun-returns dfun)))
