@@ -261,26 +261,27 @@
  ("src/code/pathname" :not-host)
  ("src/code/target-sxhash" :not-host) ; needs most-fooative-foo-float constants
 
- ("src/code/source-location" :c-headers)
-
- ("src/compiler/proclaim" :c-headers)
-
  ("src/compiler/constantp" :c-headers)
  ("src/code/deftype" :c-headers)     ; on host for SB-XC:DEFTYPE
  ("src/code/type" :c-headers)
- ("src/compiler/generic/vm-type" :c-headers)
- ("src/code/pred" :not-host)
-
- ("src/code/debug-info" :c-headers)
-
- ("src/compiler/generic/primtype" :c-headers)
 
  ;; stuff needed by "code/defstruct"
  ("src/code/cross-type" :c-headers :not-target)
 
+ ("src/compiler/proclaim" :c-headers)
+
+
+ ("src/compiler/generic/vm-type" :c-headers)
+ ("src/code/pred" :not-host)
+
+ ("src/compiler/generic/primtype" :c-headers)
+
  ;; Compile target-only stuff after all defglobals like *CONS-T-T-TYPE*
  ;; and all type-classes are defined.
  ("src/code/deftypes-for-target" :c-headers)
+
+ ("src/code/debug-info" :c-headers)
+ ("src/code/source-location" :c-headers)
 
  ("src/code/type-init" :c-headers)
 

@@ -1837,142 +1837,68 @@
     (dotimes (i len)
       (setf (compiled-debug-var-name (svref vars i))
             (possibly-base-stringize-to-heap (format nil "ARG-~V,'0D" width i))))))
-(defstruct ar-dec
-  (bytes nil :type (simple-array (unsigned-byte 8) (*)))
-  (pos 0 :type index)
-  (end 0 :type index)
-  (cur-byte 0 :type (unsigned-byte 8))
-  (bits-left 0 :type (integer 0 8))
-  (low 0 :type (unsigned-byte 32))
-  (high #xffffffff :type (unsigned-byte 32))
-  (value 0 :type (unsigned-byte 32)))
 
-(defun ar-next-bit (dec)
-  (when (zerop (ar-dec-bits-left dec))
-    (setf (ar-dec-cur-byte dec)
-          (if (< (ar-dec-pos dec) (ar-dec-end dec))
-              (prog1 (aref (ar-dec-bytes dec) (ar-dec-pos dec))
-                (incf (ar-dec-pos dec)))
-              0)
-          (ar-dec-bits-left dec) 8))
-  (let ((n (1- (ar-dec-bits-left dec))))
-    (setf (ar-dec-bits-left dec) n)
-    (ldb (byte 1 n) (ar-dec-cur-byte dec))))
-
-(defun ar-init-dec (bytes start end)
-  (let ((dec (make-ar-dec :bytes bytes :pos start :end end))
-        (v 0))
-    (dotimes (k 32)
-      (setf v (logior (ash v 1) (ar-next-bit dec))))
-    (setf (ar-dec-value dec) v)
-    dec))
-
-(defun ar-decode-range (dec cum-lo cum-hi total)
-  (let* ((low (ar-dec-low dec))
-         (high (ar-dec-high dec))
-         (value (ar-dec-value dec))
-         (range (1+ (- high low))))
-    (setf high (+ low (truncate (* range cum-hi) total) -1)
-          low  (+ low (truncate (* range cum-lo) total)))
-    (loop
-      (cond ((< high #x80000000))
-            ((>= low #x80000000)
-             (decf value #x80000000)
-             (decf low #x80000000)
-             (decf high #x80000000))
-            ((and (>= low #x40000000) (< high #xc0000000))
-             (decf value #x40000000)
-             (decf low #x40000000)
-             (decf high #x40000000))
-            (t (return)))
-      (setf low   (ash low 1)
-            high  (logior (ash high 1) 1)
-            value (logior (ash value 1) (ar-next-bit dec))))
-    (setf (ar-dec-low dec) low
-          (ar-dec-high dec) high
-          (ar-dec-value dec) value)))
-
-(defun utf8-octets-to-string (octets)
-  (let ((ascii-p (every (lambda (b) (< b #x80)) octets)))
-    (if ascii-p
-        (let* ((n (length octets))
-               (s (make-string n :element-type 'base-char)))
-          (dotimes (k n s)
-            (setf (schar s k) (code-char (aref octets k)))))
-        (let ((out (make-array (length octets) :element-type 'character
-                                               :fill-pointer 0 :adjustable t))
-              (j 0)
-              (n (length octets)))
-          (loop while (< j n) do
-            (let ((b0 (aref octets j)))
-              (incf j)
-              (cond ((< b0 #x80)
-                     (vector-push-extend (code-char b0) out))
-                    ((< b0 #xe0)
-                     (let ((b1 (aref octets j)))
-                       (incf j)
-                       (vector-push-extend
-                        (code-char (logior (ash (logand b0 #x1f) 6)
-                                           (logand b1 #x3f)))
-                        out)))
-                    ((< b0 #xf0)
-                     (let ((b1 (aref octets j))
-                           (b2 (aref octets (+ j 1))))
-                       (incf j 2)
-                       (vector-push-extend
-                        (code-char (logior (ash (logand b0 #x0f) 12)
-                                           (ash (logand b1 #x3f) 6)
-                                           (logand b2 #x3f)))
-                        out)))
-                    (t
-                     (let ((b1 (aref octets j))
-                           (b2 (aref octets (+ j 1)))
-                           (b3 (aref octets (+ j 2))))
-                       (incf j 3)
-                       (vector-push-extend
-                        (code-char (logior (ash (logand b0 #x07) 18)
-                                           (ash (logand b1 #x3f) 12)
-                                           (ash (logand b2 #x3f) 6)
-                                           (logand b3 #x3f)))
-                        out))))))
-          (coerce out '(simple-array character (*)))))))
-
-(defun ar-decode-string (dec)
-  (let ((esc (1+ (length sb-c::+ar-alphabet+)))
+(defun %read-huff-string (bytes start)
+  (declare (type (simple-array (unsigned-byte 8) (*)) bytes)
+           (type index start))
+  (let ((i start)
+        (cur-byte 0)
+        (bits-left 0)
+        (esc (1+ (length sb-c::*huff-alphabet*)))
+        (counts sb-c::*huff-counts*)
+        (syms sb-c::*huff-syms*)
         (out (make-array 16 :element-type '(unsigned-byte 8)
                             :fill-pointer 0 :adjustable t))
         (ascii-p t))
-    (loop
-      (let* ((range (1+ (- (ar-dec-high dec) (ar-dec-low dec))))
-             (cum (truncate (1- (* (1+ (- (ar-dec-value dec) (ar-dec-low dec)))
-                                   sb-c::+ar-total+))
-                            range))
-             (sym (aref sb-c::+ar-cum->sym+ cum)))
-        (ar-decode-range dec (aref sb-c::+ar-cum-freqs+ sym)
-                         (aref sb-c::+ar-cum-freqs+ (1+ sym)) sb-c::+ar-total+)
-        (cond ((zerop sym)
-               (return (if ascii-p
-                           (let* ((n (length out))
-                                  (s (make-string n :element-type 'base-char)))
-                             (dotimes (k n s)
-                               (setf (schar s k) (code-char (aref out k)))))
-                           (sb-ext:octets-to-string out :external-format :utf-8))))
-              ((= sym esc)
-               (let ((oct 0))
-                 (dotimes (k 8)
-                   (let* ((r (1+ (- (ar-dec-high dec) (ar-dec-low dec))))
-                          (bit (truncate (1- (* (1+ (- (ar-dec-value dec)
-                                                       (ar-dec-low dec)))
-                                                2))
-                                         r)))
-                     (ar-decode-range dec bit (1+ bit) 2)
-                     (setf oct (logior (ash oct 1) bit))))
-                 (when (>= oct #x80)
-                   (setf ascii-p nil))
-                 (vector-push-extend oct out)))
-              (t
-               (vector-push-extend (char-code (char sb-c::+ar-alphabet+ (1- sym)))
-                                   out)))))))
+    (declare (type index i)
+             (type (unsigned-byte 8) cur-byte)
+             (type (integer 0 8) bits-left))
+    (flet ((next-bit ()
+             (when (zerop bits-left)
+               (setf cur-byte (aref bytes i)
+                     bits-left 8)
+               (incf i))
+             (decf bits-left)
+             (ldb (byte 1 bits-left) cur-byte)))
+      (loop
+       (let ((code 0)
+             (first 0)
+             (index 0)
+             (sym 0))
+         (loop for len from 1 upto sb-c::+huff-max-len+ do
+               (setf code (logior (ash code 1) (next-bit)))
+               (let ((count (aref counts len)))
+                 (when (< (- code first) count)
+                   (setf sym (aref syms (+ index (- code first))))
+                   (return))
+                 (incf index count)
+                 (setf first (ash (+ first count) 1))))
+         (cond ((zerop sym)
+                (return (values
+                         (if ascii-p
+                             (let* ((n (length out))
+                                    (s (make-string n :element-type 'base-char)))
+                               (dotimes (k n s)
+                                 (setf (schar s k) (code-char (aref out k)))))
+                             (sb-ext:octets-to-string out :external-format :utf-8))
+                         i)))
+               ((= sym esc)
+                (let ((oct 0))
+                  (dotimes (k 8)
+                    (setf oct (logior (ash oct 1) (next-bit))))
+                  (when (>= oct #x80)
+                    (setf ascii-p nil))
+                  (vector-push-extend oct out)))
+               (t
+                (vector-push-extend
+                 (char-code (char sb-c::*huff-alphabet* (1- sym)))
+                 out))))))))
+
+(defmacro read-huff-string (bytes index)
+  `(multiple-value-bind (str next-i)
+       (%read-huff-string ,bytes ,index)
+     (setf ,index next-i)
+     str))
 
 ;;; Parse the packed representation of DEBUG-VARs from
 ;;; DEBUG-FUN's SB-C::COMPILED-DEBUG-FUN, returning a vector
@@ -1986,45 +1912,39 @@
          (debug-info (compiled-debug-fun-debug-info debug-fun))
          (default-package (sb-c::compiled-debug-info-package debug-info))
          (contexts (sb-c::compiled-debug-info-contexts debug-info))
+
          (args-minimal (eq (sb-c::compiled-debug-fun-arguments cdebug-fun)
-                           :minimal))
-         (external-p (eq (sb-c::compiled-debug-fun-kind cdebug-fun) :external)))
+                           :minimal)))
     (unless packed-vars
       (return-from parse-compiled-debug-vars nil))
     (when (zerop (compact-vector-length packed-vars))
       ;; Return a simple-vector not whatever packed-vars may be.
       (return-from parse-compiled-debug-vars '#()))
-    (let* ((i 0)
-           (id -1)
-           (len (length packed-vars))
-           (ar-dec (unless (or args-minimal external-p)
-                     (let ((str-len (sb-c::read-var-integerf packed-vars i)))
-                       (when (plusp str-len)
-                         (let ((start i))
-                           (incf i str-len)
-                           (ar-init-dec packed-vars start i))))))
-           (buffer (make-array 0 :fill-pointer 0 :adjustable t))
-           prev-name
-           previously-read-package
-           previous-package)
+    (let ((i 0)
+          (id 0)
+          (len (length packed-vars))
+          (buffer (make-array 0 :fill-pointer 0 :adjustable t))
+          prev-name
+          previously-read-package
+          previous-package)
       (loop
-       ;; Handle functions with 0 vars cleanly if packed-vars had only str-len=0
-       (when (>= i len) (return))
+       ;; The routines in the "SB-C" package are macros that advance the
+       ;; index.
        (let* ((flags (prog1 (aref packed-vars i) (incf i)))
               (deleted (and args-minimal
                             (logtest sb-c::compiled-debug-var-deleted-p flags)))
               (same-name-p (logtest sb-c::compiled-debug-var-same-name-p flags))
               (common-name-p (logtest sb-c::compiled-debug-common-name-p flags))
-              (packaged (logtest sb-c::compiled-debug-var-packaged flags))
               ;; same-name-p at the start means it's a minimal var without a name
-              (minimal (and (not packaged)
-                            same-name-p
+              (minimal (and same-name-p
                             (not prev-name)))
               (context-sym (and (not minimal)
                                 (logtest sb-c::compiled-debug-var-deleted-p flags)
                                 (compact-vector-ref
                                  contexts
                                  (sb-c::read-var-integerf packed-vars i))))
+              (packaged (logtest sb-c::compiled-debug-var-packaged flags))
+
               (uninterned (logtest sb-c::compiled-debug-var-uninterned flags))
               (name (cond (minimal "")
                           (context-sym (symbol-name context-sym))
@@ -2032,12 +1952,9 @@
                           ((and (not packaged) same-name-p)
                            prev-name)
                           (common-name-p
-                           (let ((id (sb-c::read-var-integerf packed-vars i)))
-                             (if (< id (length sb-c::*common-var-names*))
-                                 (aref sb-c::*common-var-names* id)
-                                 (possibly-base-stringize-to-heap
-                                  (format nil "G~d" (- id (length sb-c::*common-var-names*)))))))
-                          (t (ar-decode-string ar-dec))))
+                           (aref sb-c::*common-var-names*
+                                 (prog1 (aref packed-vars i) (incf i))))
+                          (t (read-huff-string packed-vars i))))
               (package (cond
                          (minimal default-package)
                          (context-sym (symbol-package context-sym))
@@ -2052,7 +1969,7 @@
                                              (prog1 (aref packed-vars i) (incf i)))))
                                 (t
                                  (setf previously-read-package
-                                       (find-package (ar-decode-string ar-dec))))))
+                                       (find-package (read-huff-string packed-vars i))))))
                          (uninterned
                           nil)
                          (same-name-p
@@ -2083,7 +2000,8 @@
            (logtest sb-c::compiled-debug-var-environment-live flags)
            sc+offset save-sc+offset
            indirect-sc+offset)
-          buffer)))
+          buffer))
+       (when (>= i len) (return)))
       (let ((result (coerce buffer 'simple-vector)))
         (when args-minimal
           (assign-minimal-var-names result))

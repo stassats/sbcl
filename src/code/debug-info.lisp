@@ -47,58 +47,89 @@
       "CODE" "PARENT" "SEQ" "FORMAT-ARG3" "STR" "RES" "NEW"))
 
 (declaim (type (simple-vector 63) *common-var-names*))
-(defconstant +ar-total+ 4096)
+(eval-when (:compile-toplevel :execute :load-toplevel)
+  (defun %build-huffman-tables (weights)
+    (let* ((n (length weights))
+           (nodes (loop for s below n collect (cons (aref weights s) s)))
+           (lens (sb-xc:make-array n :element-type '(unsigned-byte 8) :initial-element 0)))
+      (loop while (cdr nodes) do
+        (setf nodes (sort nodes #'< :key #'car))
+        (let ((a (pop nodes))
+              (b (pop nodes)))
+          (push (list* (+ (car a) (car b)) a b) nodes)))
+      (labels ((walk (node depth)
+                 (if (integerp (cdr node))
+                     (setf (aref lens (cdr node)) depth)
+                     (progn (walk (cadr node) (1+ depth))
+                            (walk (cddr node) (1+ depth))))))
+        (walk (car nodes) 0))
+      (let* ((max-len (loop for l across lens maximize l))
+             (counts (sb-xc:make-array (1+ max-len) :element-type '(unsigned-byte 8)
+                                               :initial-element 0))
+             (syms (sb-xc:coerce (stable-sort (loop for s below n collect s)
+                                              #'< :key (lambda (s) (aref lens s)))
+                                 '(simple-array (unsigned-byte 8) (*))))
+             (codes (sb-xc:make-array n :element-type '(unsigned-byte 16) :initial-element 0)))
+        (assert (<= max-len 15))
+        (dotimes (s n)
+          (incf (aref counts (aref lens s))))
+        (let ((code 0)
+              (prev-len 0))
+          (dotimes (idx n)
+            (let* ((s (aref syms idx))
+                   (len (aref lens s)))
+              (setf code (ash code (- len prev-len))
+                    (aref codes s) code
+                    prev-len len)
+              (incf code))))
+        (vector max-len codes lens counts syms)))))
 
-(defconstant-eqx +ar-alphabet+
-    "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&"
-  #'equal)
+(defglobal *huff-alphabet* "-.01234567<>ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+(declaim (type simple-string *huff-alphabet*))
 
-;; Replace the weights vector below with the output of BUILD-AR-WEIGHTS when ready.
-(defconstant-eqx +ar-weights+
-    (let* ((m (length "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&"))
-             (k (+ m 2))
-             (w (make-array k :initial-element (truncate 4096 k))))
-        (incf (aref w 0) (- 4096 (reduce #'+ w)))
-        w)
-  #'equalp)
-
-(defconstant-eqx +ar-byte->sym+
-    (let* ((alpha "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&")
+(defglobal *huff-byte->sym*
+    (let* ((alpha "-.01234567<>ABCDEFGHIJKLMNOPQRSTUVWXYZ")
            (m (length alpha))
            (tbl (make-array 256 :element-type '(unsigned-byte 8)
                                 :initial-element (1+ m))))
       (dotimes (j m tbl)
-        (setf (aref tbl (char-code (char alpha j))) (1+ j))))
-  #'equalp)
+        (setf (aref tbl (char-code (char alpha j))) (1+ j)))))
+(declaim (type (simple-array (unsigned-byte 8) (256)) *huff-byte->sym*))
 
-(defconstant-eqx +ar-cum-freqs+
-    (let* ((alpha "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&")
-           (m (length alpha))
-           (k (+ m 2))
-           (w (make-array k :initial-element (truncate 4096 k)))
-           (cum (make-array (1+ k) :element-type '(unsigned-byte 16)
-                                   :initial-element 0)))
-      (incf (aref w 0) (- 4096 (reduce #'+ w)))
-      (dotimes (s k cum)
-        (setf (aref cum (1+ s)) (+ (aref cum s) (aref w s)))))
-  #'equalp)
+(defconstant +huff-max-len+
+  (aref (%build-huffman-tables
+         #(485 212 37 12 32 29 7 5 3 3 3 3 3 211 76 116 144 381 122 75 53
+           205 8 29 135 112 217 184 137 10 252 212 290 109 27 29 48 64 7 9))
+        0))
 
-(defconstant-eqx +ar-cum->sym+
-    (let* ((alpha "ETAOINSRHLCDUMPBFGKYWVZXJQ-.*+/_0123456789:?!$%<>=&")
-           (m (length alpha))
-           (k (+ m 2))
-           (w (make-array k :initial-element (truncate 4096 k)))
-           (cum (make-array (1+ k) :element-type '(unsigned-byte 16)
-                                   :initial-element 0))
-           (tbl (make-array 4096 :element-type '(unsigned-byte 8)
-                            )))
-      (incf (aref w 0) (- 4096 (reduce #'+ w)))
-      (dotimes (s k)
-        (setf (aref cum (1+ s)) (+ (aref cum s) (aref w s))))
-      (dotimes (s k tbl)
-        (loop for c from (aref cum s) below (aref cum (1+ s))
-              do (setf (aref tbl c) s))))
-  #'equalp)
+(defglobal *huff-codes*
+  (aref (%build-huffman-tables
+           #(485 212 37 12 32 29 7 5 3 3 3 3 3 211 76 116 144 381 122 75 53
+             205 8 29 135 112 217 184 137 10 252 212 290 109 27 29 48 64 7 9))
+          1))
+(declaim (type (simple-array (unsigned-byte 16) (*)) *huff-codes*))
+
+(defglobal *huff-lens*
+  (aref (%build-huffman-tables
+           #(485 212 37 12 32 29 7 5 3 3 3 3 3 211 76 116 144 381 122 75 53
+             205 8 29 135 112 217 184 137 10 252 212 290 109 27 29 48 64 7 9))
+          2))
+(declaim (type (simple-array (unsigned-byte 8) (*)) *huff-lens*))
+
+(defglobal *huff-counts*
+  (aref (%build-huffman-tables
+         #(485 212 37 12 32 29 7 5 3 3 3 3 3 211 76 116 144 381 122 75 53
+           205 8 29 135 112 217 184 137 10 252 212 290 109 27 29 48 64 7 9))
+        3))
+(declaim (type (simple-array (unsigned-byte 8) (*)) *huff-counts*))
+
+(defglobal *huff-syms*
+  (aref (%build-huffman-tables
+         #(485 212 37 12 32 29 7 5 3 3 3 3 3 211 76 116 144 381 122 75 53
+           205 8 29 135 112 217 184 137 10 252 212 290 109 27 29 48 64 7 9))
+        4))
+(declaim (type (simple-array (unsigned-byte 8) (*)) *huff-syms*))
+
 
 ;;;; compiled debug blocks
 ;;;;
