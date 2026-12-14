@@ -384,10 +384,11 @@
 (defconstant packed-debug-fun-key-arg-keyword 5)
 (defconstant packed-debug-fun-key-arg-packaged 6)
 (defconstant packed-debug-fun-key-arg-uninterned 7)
+(defconstant packed-debug-fun-key-arg-common 8)
 
 ;;; The offset that argument indices are dumped relative to. This must
 ;;; not overlap the other call syntax codes.
-(defconstant packed-debug-fun-arg-index-offset 8)
+(defconstant packed-debug-fun-arg-index-offset 9)
 
 
 ;;;; DEBUG SOURCE

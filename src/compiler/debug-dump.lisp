@@ -1137,23 +1137,28 @@
                                               packed-debug-fun-arg-index-offset)
                                            *byte-buffer*))
                        ((keywordp argument)
-                        (write-var-integer packed-debug-fun-key-arg-keyword
-                                           *byte-buffer*)
-                        (write-huff-string (symbol-name argument)
-                                          *byte-buffer*))
+                        (let ((common (position (symbol-name argument) *common-var-names*
+                                                :test #'string=)))
+                          (cond (common
+                                 (write-var-integer packed-debug-fun-key-arg-common *byte-buffer*)
+                                 (write-var-integer common *byte-buffer*))
+                                (t
+                                 (write-var-integer packed-debug-fun-key-arg-keyword *byte-buffer*)
+                                 (write-huff-string (symbol-name argument) *byte-buffer*)))))
                        ((sb-xc:symbol-package argument)
                         (write-var-integer packed-debug-fun-key-arg-packaged
                                            *byte-buffer*)
                         (write-huff-string (symbol-name argument)
-                                          *byte-buffer*)
+                                           *byte-buffer*)
                         (write-huff-string (sb-xc:package-name
-                                           (sb-xc:symbol-package argument))
-                                          *byte-buffer*))
+                                            (sb-xc:symbol-package argument))
+                                           *byte-buffer*))
                        (t
+                        (break)
                         (write-var-integer packed-debug-fun-key-arg-uninterned
                                            *byte-buffer*)
                         (write-huff-string (symbol-name argument)
-                                          *byte-buffer*))))))))))
+                                           *byte-buffer*))))))))))
 
     (let ((returns (compiled-debug-fun-returns dfun)))
       (when (vectorp returns)

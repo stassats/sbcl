@@ -2095,6 +2095,9 @@
                    (vector-push-extend (intern (read-huff-string map i)
                                                *keyword-package*)
                                        buffer))
+                  (#.sb-c::packed-debug-fun-key-arg-common
+                   (aref sb-c::*common-var-names*
+                         (prog1 (aref map i) (incf i))))
                   (#.sb-c::packed-debug-fun-key-arg-packaged
                    (without-package-locks
                      (vector-push-extend (intern (read-huff-string map i)
